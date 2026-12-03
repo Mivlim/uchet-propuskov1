@@ -99,6 +99,7 @@
     .btn-outline { background: #fff; color: var(--text); border: 1px solid var(--border); }
     .btn-sm { padding: 7px 10px; font-size: 13px; }
     .btn-danger { background: var(--danger); color: #fff; }
+    .btn-ok { background: var(--ok); color: #fff; }
     input[type="date"], input[type="text"], input[type="number"], select {
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -173,7 +174,7 @@
     }
     th, td {
       border: 1px solid var(--border);
-      padding: 6px 5px;
+      padding: 8px 6px;
       text-align: center;
       white-space: nowrap;
     }
@@ -181,6 +182,16 @@
       background: #f8fafc;
       font-weight: 700;
       color: var(--text);
+    }
+    td.editable-cell {
+      cursor: pointer;
+      min-width: 30px;
+      height: 34px;
+      transition: background 0.1s;
+    }
+    td.editable-cell:active {
+      outline: 2px solid var(--primary-light);
+      outline-offset: -2px;
     }
     .sticky-col {
       position: sticky;
@@ -236,7 +247,7 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15,23,42,0.5);
+      background: rgba(15,23,42,0.55);
       display: none;
       align-items: center;
       justify-content: center;
@@ -250,8 +261,16 @@
       padding: 18px;
       width: 100%;
       max-width: 360px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.2);
     }
-    .modal h3 { margin: 0 0 12px; font-size: 17px; }
+    .modal h3 { margin: 0 0 4px; font-size: 17px; }
+    .modal-sub { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+    .modal-quick {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
     .modal-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -266,6 +285,28 @@
       margin-bottom: 8px;
       display: block;
     }
+
+    /* Уведомление Toast */
+    .toast {
+      position: fixed;
+      top: 66px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      z-index: 60;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      max-width: 90%;
+      text-align: center;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+    }
+    .toast.show { opacity: 1; }
   </style>
 </head>
 <body>
@@ -276,6 +317,8 @@
     <span class="group-badge" onclick="switchTab('settings')" id="headerGroup">Группа: ИС-21</span>
   </div>
 </header>
+
+<div id="toast" class="toast"></div>
 
 <div class="container">
   <!-- ВКЛАДКА 1: ОТМЕТКА -->
@@ -308,10 +351,10 @@
         <select id="reportYear" onchange="renderTable()" style="max-width:110px;"></select>
       </div>
       <button class="btn btn-primary" style="width:100%;" onclick="exportToWord()">
-        📄 Скачать ведомость в Word (.doc)
+        📄 Скачать / отправить ведомость в Word (.doc)
       </button>
       <div style="font-size:12px; color:var(--muted); margin-top:8px;">
-        В расчете «Н» учитывается как <b id="hintDayHours">6</b> ч. В ячейке табеля сохраняется буква «Н».
+        Нажмите на <b>любую клетку в таблице</b>, чтобы проставить или изменить пропуск («Н» или часы). «Н» считается как <b id="hintDayHours">6</b> ч.
       </div>
     </div>
 
@@ -364,10 +407,15 @@
   </div>
 </div>
 
-<!-- Модальное окно выбора часов -->
+<!-- Модальное окно выбора часов / редактирования клетки -->
 <div class="modal-backdrop" id="hoursModal" onclick="if(event.target===this) closeModal()">
   <div class="modal">
-    <h3 id="modalTitle">Указать часы пропуска</h3>
+    <h3 id="modalTitle">Указать пропуск</h3>
+    <div class="modal-sub" id="modalSub">Выберите значение</div>
+    <div class="modal-quick" id="modalQuickRow">
+      <button class="btn btn-ok" onclick="selectModalMark(null)">✅ Был (очистить)</button>
+      <button class="btn btn-danger" onclick="selectModalMark('Н')">🚫 Н (весь день)</button>
+    </div>
     <div class="modal-grid" id="modalHoursGrid"></div>
     <div style="display:flex; gap:8px;">
       <input type="number" id="customHoursInput" min="1" max="16" placeholder="Своё число часов" />
@@ -407,10 +455,18 @@
       { id: 's4', name: 'Громова А.В.' },
       { id: 's5', name: 'Дмитриев К.О.' }
     ],
-    records: {} // { "YYYY-MM-DD": { studentId: "Н" | 2 | 4 | ... } }
+    records: {}
   };
 
-  let activeStudentForModal = null;
+  let modalContext = { studentId: null, date: null, fromTable: false };
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(window._toastTimer);
+    window._toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+  }
 
   function loadState() {
     try {
@@ -456,16 +512,20 @@
     if (tab === 'settings') renderSettings();
   }
 
-  function setMark(studentId, val) {
-    const date = document.getElementById('currentDate').value;
+  function setMarkForDate(studentId, date, val) {
     if (!date) return;
     if (!state.records[date]) state.records[date] = {};
-    if (val === null) {
+    if (val === null || val === undefined || val === 0) {
       delete state.records[date][studentId];
     } else {
       state.records[date][studentId] = val;
     }
     saveState();
+  }
+
+  function setMark(studentId, val) {
+    const date = document.getElementById('currentDate').value;
+    setMarkForDate(studentId, date, val);
     renderMarkList();
   }
 
@@ -512,40 +572,59 @@
             <button class="mark-btn ${val === 'Н' ? 'active-n' : ''}" onclick="setMark('${st.id}', 'Н')">Н</button>
             <button class="mark-btn ${val === 2 ? 'active-h' : ''}" onclick="setMark('${st.id}', 2)">2 ч</button>
             <button class="mark-btn ${val === 4 ? 'active-h' : ''}" onclick="setMark('${st.id}', 4)">4 ч</button>
-            <button class="mark-btn ${isCustom ? 'active-h' : ''}" onclick="openModal('${st.id}', '${escapeHtml(st.name)}')">${isCustom ? val + ' ч' : 'Другое'}</button>
+            <button class="mark-btn ${isCustom ? 'active-h' : ''}" onclick="openModal('${st.id}', '${escapeHtml(st.name)}', null, false)">${isCustom ? val + ' ч' : 'Другое'}</button>
           </div>
         </div>
       `;
     }).join('');
   }
 
-  function openModal(studentId, name) {
-    activeStudentForModal = studentId;
+  function openModal(studentId, name, explicitDate, fromTable) {
+    const targetDate = explicitDate || document.getElementById('currentDate').value;
+    modalContext = { studentId, date: targetDate, fromTable: Boolean(fromTable) };
     document.getElementById('modalTitle').textContent = name;
+
+    if (fromTable && explicitDate) {
+      const parts = explicitDate.split('-');
+      document.getElementById('modalSub').textContent = `Дата: ${parts[2]}.${parts[1]}.${parts[0]}`;
+      document.getElementById('modalQuickRow').style.display = 'grid';
+    } else {
+      document.getElementById('modalSub').textContent = 'Выберите количество часов пропуска';
+      document.getElementById('modalQuickRow').style.display = 'none';
+    }
+
     document.getElementById('customHoursInput').value = '';
     const grid = document.getElementById('modalHoursGrid');
     grid.innerHTML = [1, 2, 3, 4, 5, 6, 7, 8].map(h =>
-      `<button class="btn btn-outline" onclick="selectModalHours(${h})">${h} ч</button>`
+      `<button class="btn btn-outline" onclick="selectModalMark(${h})">${h} ч</button>`
     ).join('');
     document.getElementById('hoursModal').classList.add('open');
   }
 
   function closeModal() {
     document.getElementById('hoursModal').classList.remove('open');
-    activeStudentForModal = null;
+    modalContext = { studentId: null, date: null, fromTable: false };
   }
 
-  function selectModalHours(h) {
-    if (activeStudentForModal) setMark(activeStudentForModal, h);
+  function selectModalMark(val) {
+    if (modalContext.studentId && modalContext.date) {
+      setMarkForDate(modalContext.studentId, modalContext.date, val);
+      if (modalContext.fromTable) {
+        renderTable();
+      } else {
+        renderMarkList();
+      }
+    }
     closeModal();
   }
 
   function applyCustomHours() {
     const val = parseInt(document.getElementById('customHoursInput').value, 10);
-    if (val > 0 && activeStudentForModal) {
-      setMark(activeStudentForModal, val);
+    if (val > 0 && modalContext.studentId && modalContext.date) {
+      selectModalMark(val);
+    } else {
+      closeModal();
     }
-    closeModal();
   }
 
   function initReportSelectors() {
@@ -577,20 +656,23 @@
     state.students.forEach((st, idx) => {
       let totalHours = 0;
       let totalNDays = 0;
+      const safeName = escapeHtml(st.name).replace(/'/g, "\'");
       html += `<tr><td class="sticky-col">${idx + 1}. ${escapeHtml(st.name)}</td>`;
 
       for (let d = 1; d <= daysInMonth; d++) {
         const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
         const val = state.records[iso]?.[st.id];
+        const clickAttr = `onclick="openModal('${st.id}', '${safeName}', '${iso}', true)"`;
+
         if (val === 'Н') {
           totalHours += Number(state.dayHours) || 6;
           totalNDays += 1;
-          html += `<td class="cell-n">Н</td>`;
+          html += `<td class="editable-cell cell-n" ${clickAttr}>Н</td>`;
         } else if (typeof val === 'number' && val > 0) {
           totalHours += val;
-          html += `<td class="cell-h">${val}</td>`;
+          html += `<td class="editable-cell cell-h" ${clickAttr}>${val}</td>`;
         } else {
-          html += `<td></td>`;
+          html += `<td class="editable-cell" ${clickAttr}></td>`;
         }
       }
       html += `<td class="total-col">${totalNDays}</td><td class="total-col">${totalHours}</td></tr>`;
@@ -608,6 +690,7 @@
     inp.value = '';
     saveState();
     renderSettings();
+    showToast('Студент добавлен');
   }
 
   function removeStudent(id) {
@@ -642,7 +725,56 @@
     saveState();
   }
 
-  function exportToWord() {
+  // Нативное сохранение файлов для Android APK (Capacitor) + запасной вариант для браузера
+  async function saveNativeOrWebFile(fileName, contentStr, mimeType) {
+    try {
+      const cap = window.Capacitor;
+      if (cap && cap.isNativePlatform && cap.isNativePlatform() && cap.Plugins && cap.Plugins.Filesystem) {
+        const { Filesystem, Share } = cap.Plugins;
+        const base64Data = btoa(unescape(encodeURIComponent('﻿' + contentStr)));
+        const writeRes = await Filesystem.writeFile({
+          path: fileName,
+          data: base64Data,
+          directory: 'DOCUMENTS',
+          recursive: true
+        });
+        showToast('Файл сохранен в «Документы»: ' + fileName);
+        if (Share && Share.share) {
+          await Share.share({
+            title: fileName,
+            url: writeRes.uri,
+            dialogTitle: 'Открыть или отправить ведомость'
+          });
+        }
+        return;
+      }
+    } catch (err) {
+      console.warn('Capacitor save fallback:', err);
+    }
+
+    // Запасной вариант через Web Share API или загрузку в браузере
+    try {
+      const blob = new Blob(['﻿', contentStr], { type: mimeType });
+      const file = new File([blob], fileName, { type: mimeType });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: fileName });
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast('Файл сформирован: ' + fileName);
+    } catch (e) {
+      showToast('Ошибка сохранения файла');
+    }
+  }
+
+  async function exportToWord() {
     const { month, year, daysInMonth } = getMonthData();
     const monthName = MONTHS[month];
     let grandTotalHours = 0;
@@ -725,25 +857,14 @@
       </body></html>
     `;
 
-    const fileName = `Vedomost_${state.group}_${monthName}_${year}.doc`;
-    const blob = new Blob(['﻿', docHtml], { type: 'application/msword;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const safeGroup = state.group.replace(/[^a-zA-Zа-яА-Я0-9_-]/g, '_');
+    const fileName = `Vedomost_${safeGroup}_${monthName}_${year}.doc`;
+    await saveNativeOrWebFile(fileName, docHtml, 'application/msword;charset=utf-8');
   }
 
-  function exportBackup() {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `attendance_backup_${formatDateISO(new Date())}.json`;
-    a.click();
+  async function exportBackup() {
+    const fileName = `attendance_backup_${formatDateISO(new Date())}.json`;
+    await saveNativeOrWebFile(fileName, JSON.stringify(state, null, 2), 'application/json');
   }
 
   function importBackup(e) {
@@ -757,7 +878,7 @@
           state = data;
           saveState();
           renderSettings();
-          alert('Резервная копия успешно восстановлена!');
+          showToast('Резервная копия успешно восстановлена!');
         }
       } catch (err) {
         alert('Ошибка чтения файла резервной копии.');
