@@ -1,0 +1,11 @@
+{
+  "appId": "ru.tech.attendance",
+  "appName": "Учет пропусков",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
